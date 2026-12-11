@@ -3,6 +3,9 @@
 #include <omp.h>
 #include <sys/time.h>
 #include <math.h>
+#include <stdbool.h>
+#include <mpi.h>
+
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define CHANNEL_BIG_DATA 1
@@ -56,17 +59,18 @@ void mandelbrot(int x, int y, unsigned char *img, int indice){
 }
 
 void mandel_line(int y, unsigned char *img){
-    #pragma omp parallel for
+    //#pragma omp parallel for
     for (int x = 0; x < width; x++)
         {
-            mandelbrot(x, y, img);
+            int pixelIndex =  x * nbChannels;
+            mandelbrot(x, y, img, pixelIndex);
                    
         }
 }
 
 void mandel_chunk(int* data_to_treat, unsigned char *img){
     #pragma omp parallel for
-    for (int i=0; i<data_to_treat.length; i+=2){
+    for (int i=0; i<sizeof(data_to_treat)/sizeof(data_to_treat[0]); i+=2){
         int x = data_to_treat[i];
         int y = data_to_treat[i+1];
         mandelbrot(x, y, img, i);
@@ -77,7 +81,7 @@ void mandel_chunk(int* data_to_treat, unsigned char *img){
 
 // master utility
 bool send_data(int worker, int data_position, int* in_data){
-    int data_size =  in_data.length/2;
+    int data_size =  sizeof(in_data)/sizeof(in_data[0])/2;
     MPI_Send(&data_size, 1, MPI_INT, worker, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
     MPI_Send(&data_position, 1, MPI_INT, worker, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
 
@@ -85,7 +89,7 @@ bool send_data(int worker, int data_position, int* in_data){
     MPI_Recv(&recieved, 1, MPI_C_BOOL, worker, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
     if (!recieved)return false;
 
-    MPI_Send(in_data, in_data.length, MPI_INT, worker, CHANNEL_BIG_DATA, MPI_COMM_WORLD);
+    MPI_Send(in_data, sizeof(in_data)/sizeof(in_data[0]), MPI_INT, worker, CHANNEL_BIG_DATA, MPI_COMM_WORLD);
     return true;
 }
 
@@ -101,7 +105,7 @@ bool  receive_data(int worker, unsigned char * img_total){
 
     unsigned char *img = (unsigned char *)malloc(data_size);
 
-    MPI_Recv(img, data_to_treat.length, MPI_UNSIGNED_CHAR, worker, CHANNEL_BIG_DATA, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    MPI_Recv(img, sizeof(img)/sizeof(img[0]), MPI_UNSIGNED_CHAR, worker, CHANNEL_BIG_DATA, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
     int data_pos=0;
     MPI_Recv(&data_size, 1, MPI_INT, worker, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
 
@@ -112,7 +116,7 @@ bool  receive_data(int worker, unsigned char * img_total){
 
 int* prep_data(int nb_sent){
     int * data_chun = (int *)malloc(2*width);
-    for (int i=0; i<width*2; i+=2) data_chun[i]=nb_sent; data_chun[i+1]=i; 
+    for (int i=0; i<width*2; i+=2) {data_chun[i]=nb_sent; data_chun[i+1]=i; }
     return data_chun;
 }
 // end of master utility
@@ -128,20 +132,20 @@ void master_core(int nb_core_total){
     unsigned char *img_total = (unsigned char *)malloc(width * height * nbChannels);
     while(1){
         int worker_dispo=0;
-        MPI_Recv(&worker_dispo, 1, MPI_INT, MPI_ANY_SOURCE, CHANNEL_AVAILBILITY, MPI_STATUS_IGNORE);
+        MPI_Recv(&worker_dispo, 1, MPI_INT, MPI_ANY_SOURCE, CHANNEL_AVAILBILITY,MPI_COMM_WORLD, MPI_STATUS_IGNORE);
         if (worker_dispo<=1)continue;
-        MPI_Send(&const_true, 1, MPI_C_BOOL, worker_dispo, CHANNEL_SMALL_CHECK);
+        MPI_Send(&const_true, 1, MPI_C_BOOL, worker_dispo, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
         int worker_state = 0;
-        MPI_Recv(&worker_state, 1, MPI_INT, worker_dispo, CHANNEL_AVAILBILITY, MPI_STATUS_IGNORE);
+        MPI_Recv(&worker_state, 1, MPI_INT, worker_dispo, CHANNEL_SMALL_CHECK,MPI_COMM_WORLD, MPI_STATUS_IGNORE);
 
         switch (worker_state){
             case 1:
                 int* data_chunk = prep_data(nb_transaction);
-                send_data(worker_dispo, data_chunk, nb_transaction);
+                send_data(worker_dispo, nb_transaction, data_chunk);
                 nb_transaction++;
                 break;
             case 2:
-                unsigned char* img_part receive_data(worker_dispo);
+                receive_data(worker_dispo,img_total);
                 nb_transaction_finished++;
                 break;
         }
@@ -166,7 +170,7 @@ void worker_core(int work_id){
         MPI_Send(&work_id, 1, MPI_INT, 1, CHANNEL_AVAILBILITY, MPI_COMM_WORLD);
         MPI_Recv(&recieved, 1, MPI_C_BOOL, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
         if (!recieved)continue;
-        MPI_Send(&dispo 1, MPI_INT, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
+        MPI_Send(&dispo, 1, MPI_INT, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
 
 
         // begin send data from master
@@ -180,7 +184,7 @@ void worker_core(int work_id){
         if (!recieved)continue;
 
         int* data_to_treat = (int *)malloc(2*data_size);
-        MPI_Recv(data_to_treat, data_to_treat.length, MPI_INT, 1, CHANNEL_BIG_DATA, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+        MPI_Recv(data_to_treat, 2*data_size, MPI_INT, 1, CHANNEL_BIG_DATA, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
         // end send data
         data_size = data_size/2 * 1 * nbChannels;
         unsigned char *img = (unsigned char *)malloc(data_size);
@@ -200,7 +204,7 @@ void worker_core(int work_id){
         MPI_Recv(&recieved, 1, MPI_C_BOOL, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
 
         if(recieved){
-            MPI_Send(img, img.length, MPI_UNSIGNED_CHAR, 1, CHANNEL_BIG_DATA, MPI_COMM_WORLD);
+            MPI_Send(img, data_size, MPI_UNSIGNED_CHAR, 1, CHANNEL_BIG_DATA, MPI_COMM_WORLD);
             MPI_Send(&data_pos, 1, MPI_INT, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
         }
 
@@ -276,7 +280,7 @@ int main(void)
             master_core(world_size);
             break;
         default:
-            worker_core();
+            worker_core(world_rank);
     }
 
 
