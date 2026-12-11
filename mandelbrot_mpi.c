@@ -5,6 +5,11 @@
 #include <math.h>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
+#define CHANNEL_BIG_DATA 1
+#define CHANNEL_SMALL_CHECK 0
+#define CHANNEL_AVAILBILITY 2
+#define MASTER_CORE 1
+#define WRITER_CORE 0
 #include "lib_stb_image/stb_image_write.h"
 const int width  = 2000;
 const int height = 2000;
@@ -15,12 +20,10 @@ const double x_min = -2;
 const double y_max = 1.25;
 const double y_min = -1.25;
 
-void mandelbrot(int x, int y, unsigned char *img){
-    int idx = (y * width + x) * nbChannels;
 
-    img[idx + 0] = (unsigned char)(x * 255 / (width - 1));            // R : degrade horizontal
-    img[idx + 1] = (unsigned char)(y * 255 / (height - 1));           // G : degrade vertical
-    img[idx + 2] = (unsigned char)(255 - x * 255 / (width - 1));      // B : degrade horizontal inverse
+// worker utility
+void mandelbrot(int x, int y, unsigned char *img, int indice){
+
     
     double a = x_min+(double)x*((x_max-x_min)/height);
     double b = y_min+(double)y*((y_max-y_min)/width);
@@ -36,9 +39,9 @@ void mandelbrot(int x, int y, unsigned char *img){
     }
     
     if (n == Nmax){
-        img[idx + 0] = (unsigned char)(255);            // R : degrade horizontal
-        img[idx + 1] = (unsigned char)(255);           // G : degrade vertical
-        img[idx + 2] = (unsigned char)(255);          // B : degrade horizontal inverse 
+        img[indice + 0] = (unsigned char)(255);            // R : degrade horizontal
+        img[indice + 1] = (unsigned char)(255);           // G : degrade vertical
+        img[indice + 2] = (unsigned char)(255);          // B : degrade horizontal inverse 
     
     }
     else{
@@ -46,9 +49,9 @@ void mandelbrot(int x, int y, unsigned char *img){
         double R = 255 * 9 * (1 - t) * t*t*t;
         double G= 255 * 15 * (1 - t)* (1-t) * t*t;
         double B = 255 * 8.5 * (1 - t)* (1-t)* (1-t) *t;
-        img[idx + 0] = (unsigned char)(R);            // R : degrade horizontal
-        img[idx + 1] = (unsigned char)(G);           // G : degrade vertical
-        img[idx + 2] = (unsigned char)(B);          // B : degrade horizontal inverse
+        img[indice + 0] = (unsigned char)(R);            // R : degrade horizontal
+        img[indice + 1] = (unsigned char)(G);           // G : degrade vertical
+        img[indice + 2] = (unsigned char)(B);          // B : degrade horizontal inverse
     }
 }
 
@@ -57,11 +60,94 @@ void mandel_line(int y, unsigned char *img){
     for (int x = 0; x < width; x++)
         {
             mandelbrot(x, y, img);
-        
+                   
         }
 }
 
+void mandel_chunk(int* data_to_treat, unsigned char *img){
+    #pragma omp parallel for
+    for (int i=0; i<data_to_treat.length; i+=2){
+        int x = data_to_treat[i];
+        int y = data_to_treat[i+1];
+        mandelbrot(x, y, img, i);
+    }
+}
+// end of worker utility
+
+
+// master utility
+bool send_data(int worker, int data_position, int* in_data){
+    int data_size =  in_data.length/2;
+    MPI_Send(&data_size, 1, MPI_INT, worker, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
+    MPI_Send(&data_position, 1, MPI_INT, worker, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
+
+    bool recieved=false;
+    MPI_Recv(&recieved, 1, MPI_C_BOOL, worker, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    if (!recieved)return false;
+
+    MPI_Send(in_data, in_data.length, MPI_INT, worker, CHANNEL_BIG_DATA, MPI_COMM_WORLD);
+    return true;
+}
+
+bool  receive_data(int worker, unsigned char * img_total){
+    bool received=true;
+
+    int data_size=0;
+    MPI_Recv(&data_size, 1, MPI_INT, worker, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+
+    received = data_size>0;
+    MPI_Send(&received, 1, MPI_INT, worker, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
+    if (!received)return false;
+
+    unsigned char *img = (unsigned char *)malloc(data_size);
+
+    MPI_Recv(img, data_to_treat.length, MPI_UNSIGNED_CHAR, worker, CHANNEL_BIG_DATA, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    int data_pos=0;
+    MPI_Recv(&data_size, 1, MPI_INT, worker, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+
+    data_pos = data_pos*width*3;
+    memcpy(&img_total[data_pos], img, data_size*sizeof(unsigned char));
+    return true;
+}
+
+int* prep_data(int nb_sent){
+    int * data_chun = (int *)malloc(2*width);
+    for (int i=0; i<width*2; i+=2) data_chun[i]=nb_sent; data_chun[i+1]=i; 
+    return data_chun;
+}
+// end of master utility
+
+// main core
 void master_core(int nb_core_total){
+
+    bool const_true = true;
+    bool const_false = false;
+    int nb_transaction = 0;
+    int nb_transaction_finished = 0;
+
+    unsigned char *img_total = (unsigned char *)malloc(width * height * nbChannels);
+    while(1){
+        int worker_dispo=0;
+        MPI_Recv(&worker_dispo, 1, MPI_INT, MPI_ANY_SOURCE, CHANNEL_AVAILBILITY, MPI_STATUS_IGNORE);
+        if (worker_dispo<=1)continue;
+        MPI_Send(&const_true, 1, MPI_C_BOOL, worker_dispo, CHANNEL_SMALL_CHECK);
+        int worker_state = 0;
+        MPI_Recv(&worker_state, 1, MPI_INT, worker_dispo, CHANNEL_AVAILBILITY, MPI_STATUS_IGNORE);
+
+        switch (worker_state){
+            case 1:
+                int* data_chunk = prep_data(nb_transaction);
+                send_data(worker_dispo, data_chunk, nb_transaction);
+                nb_transaction++;
+                break;
+            case 2:
+                unsigned char* img_part receive_data(worker_dispo);
+                nb_transaction_finished++;
+                break;
+        }
+
+    }
+
 
 }
 
@@ -69,8 +155,57 @@ void writer_core(){
    
 }
 
-void worker_core(){
+void worker_core(int work_id){
 
+    int data_size=0;
+    bool recieved=false;
+    while (data_size>=0){
+
+        //init the discusion
+        int dispo=1;
+        MPI_Send(&work_id, 1, MPI_INT, 1, CHANNEL_AVAILBILITY, MPI_COMM_WORLD);
+        MPI_Recv(&recieved, 1, MPI_C_BOOL, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+        if (!recieved)continue;
+        MPI_Send(&dispo 1, MPI_INT, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
+
+
+        // begin send data from master
+        data_size=0;
+        MPI_Recv(&data_size, 1, MPI_INT, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+        int data_pos = 0;
+        MPI_Recv(&data_pos, 1, MPI_INT, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+
+        recieved = data_size>0;
+        MPI_Send(&recieved, 1, MPI_C_BOOL, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
+        if (!recieved)continue;
+
+        int* data_to_treat = (int *)malloc(2*data_size);
+        MPI_Recv(data_to_treat, data_to_treat.length, MPI_INT, 1, CHANNEL_BIG_DATA, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+        // end send data
+        data_size = data_size/2 * 1 * nbChannels;
+        unsigned char *img = (unsigned char *)malloc(data_size);
+        mandel_chunk(data_to_treat, img);
+
+        // reopen discusion
+        dispo=2;
+        MPI_Send(&work_id, 1, MPI_INT, 1, CHANNEL_AVAILBILITY, MPI_COMM_WORLD);
+        MPI_Recv(&recieved, 1, MPI_C_BOOL, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+        if (!recieved)continue;
+        MPI_Send(&dispo, 1, MPI_INT, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
+
+        // begin recieve data
+
+
+        MPI_Send(&data_size, 1, MPI_INT, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
+        MPI_Recv(&recieved, 1, MPI_C_BOOL, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+
+        if(recieved){
+            MPI_Send(img, img.length, MPI_UNSIGNED_CHAR, 1, CHANNEL_BIG_DATA, MPI_COMM_WORLD);
+            MPI_Send(&data_pos, 1, MPI_INT, 1, CHANNEL_SMALL_CHECK, MPI_COMM_WORLD);
+        }
+
+
+    }
 }
 /*
 {
@@ -112,17 +247,28 @@ void worker_core(){
 */
 int main(void)
 {
-
+    // init
     MPI_Init(NULL, NULL);
     
+    // get info on world
     int world_size;
     MPI_Comm_size(MPI_COMM_WORLD, &world_size);
     
     char processor_name[MPI_MAX_PROCESSOR_NAME];
     int name_len;
     MPI_Get_processor_name(processor_name, &name_len);
+
+    int world_rank;
+    MPI_Comm_rank(MPI_COMM_WORLD, &world_rank);
     
-    switch (name_len){
+    if (world_size<3){
+        fprintf(stderr, "World size must be three for this parralelisation\n");
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+
+
+    // launch work
+    switch (world_rank){
         case 0:
             writer_core();
             break;
@@ -132,6 +278,9 @@ int main(void)
         default:
             worker_core();
     }
+
+
+    MPI_Finalize();
 }
 
 
