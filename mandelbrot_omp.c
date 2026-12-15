@@ -15,8 +15,11 @@
 int width  = 2000;
 int height = 2000;
 int nb_threads = 1;
+int k = 1; // parameter used for schedule dynamic and schedule static
 int nb_runs = 1;
 char* output_file = NULL;
+
+int white_count = 0;
 
 /// @brief Computes the color of a pixel based on its coordinates
 /// @param x the x coordinate of the pixel in the final image
@@ -45,7 +48,7 @@ void mandelbrot_line(int y, unsigned char *img){
 
 /// @brief Computes the color of every pixels in the given image without any parallelization
 /// @param img the image's pixel color array to fill
-void mandelbrot_loop_unparallelized(unsigned char *img){
+void mandelbrot_loop_sequential(unsigned char *img){
     for (int y = 0; y < height; y++)
     {
         #pragma omp task
@@ -76,55 +79,19 @@ void mandelbrot_loop_static(unsigned char *img){
         mandelbrot_line(y, img);
     }
 }
-/// @brief Computes the color of every pixels in the given image using an OMP for loop that iterates over each line with the parameter schedule(static, 1)
+/// @brief Computes the color of every pixels in the given image using an OMP for loop that iterates over each line with the parameter schedule(static, k)
 /// @param img the image's pixel color array to fill
-void mandelbrot_loop_static_1(unsigned char *img){
-    #pragma omp parallel for schedule(static, 1) num_threads(nb_threads)
+void mandelbrot_loop_static_k(unsigned char *img){
+    #pragma omp parallel for schedule(static, k) num_threads(nb_threads)
     for (int y = 0; y < height; y++)
     {
         mandelbrot_line(y, img);
     }
 }
-/// @brief Computes the color of every pixels in the given image using an OMP for loop that iterates over each line with the parameter schedule(dynamic, 1)
+/// @brief Computes the color of every pixels in the given image using an OMP for loop that iterates over each line with the parameter schedule(dynamic, k)
 /// @param img the image's pixel color array to fill
-void mandelbrot_loop_dynamic_1(unsigned char *img){
-    #pragma omp parallel for schedule(dynamic, 1) num_threads(nb_threads)
-    for (int y = 0; y < height; y++)
-    {
-        mandelbrot_line(y, img);
-    }
-}
-/// @brief Computes the color of every pixels in the given image using an OMP for loop that iterates over each line with the parameter schedule(dynamic, 2)
-/// @param img the image's pixel color array to fill
-void mandelbrot_loop_dynamic_2(unsigned char *img){
-    #pragma omp parallel for schedule(dynamic, 2) num_threads(nb_threads)
-    for (int y = 0; y < height; y++)
-    {
-        mandelbrot_line(y, img);
-    }
-}
-/// @brief Computes the color of every pixels in the given image using an OMP for loop that iterates over each line with the parameter schedule(dynamic, 4)
-/// @param img the image's pixel color array to fill
-void mandelbrot_loop_dynamic_4(unsigned char *img){
-    #pragma omp parallel for schedule(dynamic, 4) num_threads(nb_threads)
-    for (int y = 0; y < height; y++)
-    {
-        mandelbrot_line(y, img);
-    }
-}
-/// @brief Computes the color of every pixels in the given image using an OMP for loop that iterates over each line with the parameter schedule(dynamic, 8)
-/// @param img the image's pixel color array to fill
-void mandelbrot_loop_dynamic_8(unsigned char *img){
-    #pragma omp parallel for schedule(dynamic, 8) num_threads(nb_threads)
-    for (int y = 0; y < height; y++)
-    {
-        mandelbrot_line(y, img);
-    }
-}
-/// @brief Computes the color of every pixels in the given image using an OMP for loop that iterates over each line with the parameter schedule(dynamic, 16)
-/// @param img the image's pixel color array to fill
-void mandelbrot_loop_dynamic_16(unsigned char *img){
-    #pragma omp parallel for schedule(dynamic, 16) num_threads(nb_threads)
+void mandelbrot_loop_dynamic_k(unsigned char *img){
+    #pragma omp parallel for schedule(dynamic, k) num_threads(nb_threads)
     for (int y = 0; y < height; y++)
     {
         mandelbrot_line(y, img);
@@ -179,34 +146,53 @@ void make_png() {
     printf("Image written: %s (%dx%d)\n", output_file ? output_file : "mandelbrot.png", width, height);
     free(img);
 }
-/// @brief Creates an image of the mandelbrot fractal set using the given method and returns the time it took to do so
-/// @param nb_runs the number of runs to average for each method
+/// @brief Prints a progress bar with the given progress value
+/// @param progress the progress value in [0, 1]
+/// @param length the length of the progress bar in number of chars
+void progress_bar(double progress, int length) {
+    const char *chars[] = {
+        " ", "▏", "▎", "▍", "▌",
+        "▋", "▊", "▉", "█"
+    };
+
+    printf("\033[K\033[97m█\033[0m[\033[32m");
+    for (size_t i = 0; i < length; i++)
+    {
+        if (progress > 1) progress = 1;
+        if (progress < 0) progress = 0;
+        int index = (progress * length - i) * 8;
+        if (index < 0) index = 0;
+        if (index > 8) index = 8;
+        printf("%s", chars[index]);
+    }
+    printf("\033[0m]\033[%dD", length + 3);
+    fflush(stdout);
+}
+/// @brief Runs a benchmark of the given way to generate an image of the mandelbrot fractal set using OMP and prints the result
 /// @param mandelbrot_loop the parallelization loop to use
 /// @return the time it took to generate the image
 double benchmark(void (*mandelbrot_loop)(unsigned char*)) {
     double temps_moyen = 0;
     for (int i = 0; i < nb_runs; i++) {
+        progress_bar((double)i / nb_runs, 10);
         double temps_initial = omp_get_wtime();
         free(mandelbrot_image(mandelbrot_loop));
         temps_moyen += omp_get_wtime()-temps_initial;
     }
+    printf(" average of %fs\n", temps_moyen / nb_runs);
     return temps_moyen / nb_runs;
 }
 /// @brief Runs a benchmark of all implemented ways to generate an image of the mandelbrot fractal set using OMP
-/// @param nb_runs the number of runs to average for each method
 void make_benchmark() {
     printf("Nb thread used: %d\n", nb_threads);
     printf("Nb runs used: %d\n", nb_runs);
 
-    printf("schedule(static)     : average of %fs\n", benchmark(mandelbrot_loop_static));
-    printf("schedule(static, 1)  : average of %fs\n", benchmark(mandelbrot_loop_static_1));
-    printf("schedule(dynamic, 1) : average of %fs\n", benchmark(mandelbrot_loop_dynamic_1));
-    printf("schedule(dynamic, 2) : average of %fs\n", benchmark(mandelbrot_loop_dynamic_2));
-    printf("schedule(dynamic, 4) : average of %fs\n", benchmark(mandelbrot_loop_dynamic_4));
-    printf("schedule(dynamic, 8) : average of %fs\n", benchmark(mandelbrot_loop_dynamic_8));
-    printf("schedule(dynamic, 16): average of %fs\n", benchmark(mandelbrot_loop_dynamic_16));
-    printf("schedule(guided)     : average of %fs\n", benchmark(mandelbrot_loop_guided));
-    printf("with tasks           : average of %fs\n", benchmark(mandelbrot_loop_tasks));
+    // printf("sequential          \t:"); benchmark(mandelbrot_loop_sequential);
+    printf("schedule(static)    \t:"); benchmark(mandelbrot_loop_static);
+    for (k = 1; k <=  1; k<<=1) { printf("schedule(static, %d) \t:", k); benchmark(mandelbrot_loop_static_k); }
+    for (k = 1; k <= 16; k<<=1) { printf("schedule(dynamic, %d)\t:", k); benchmark(mandelbrot_loop_dynamic_k); }
+    printf("schedule(guided)    \t:"); benchmark(mandelbrot_loop_guided);
+    printf("with tasks          \t:"); benchmark(mandelbrot_loop_tasks);
 }
 
 void readParameters(int argc, char** argv) {
