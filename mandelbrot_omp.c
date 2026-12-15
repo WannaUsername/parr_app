@@ -1,11 +1,14 @@
 #include <stdio.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <omp.h>
 #include <sys/time.h>
 #include <math.h>
 #include <unistd.h>
+#include <getopt.h>
 
-// gcc -fopenmp -o mandelbrot_omp.out mandelbrot_omp.c -lm
+// command to compile:
+//  gcc -fopenmp -o mandelbrot_omp.out mandelbrot_omp.c -lm
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define NB_CHANNELS 3
@@ -16,7 +19,7 @@ int width  = 2000;
 int height = 2000;
 int nb_threads = 1;
 int k = 1; // parameter used for schedule dynamic and schedule static
-int nb_runs = 1;
+int nb_runs = 100;
 char* output_file = NULL;
 
 int white_count = 0;
@@ -195,54 +198,117 @@ void make_benchmark() {
     printf("with tasks          \t:"); benchmark(mandelbrot_loop_tasks);
 }
 
-void readParameters(int argc, char** argv) {
-    char opt;
-    while ((opt = getopt(argc, argv, "o:t:w:b:hl:r:u:d:")) != -1) {
+/// @brief Prints the usage manual of this program and exists with the given status
+/// @param prog the command used (should be argv[0] in most cases)
+/// @param status the status to ext with (EXIT_SUCCESS or EXIT_FAILURE for exemple)
+void usage(const char* prog, int status) {
+    fprintf(status ? stderr : stdout, "usage: %s\n", prog);
+    fprintf(status ? stderr : stdout, "\t[-h|--help]\n");
+    fprintf(status ? stderr : stdout, "\t[-o|--output filename]\n");
+    fprintf(status ? stderr : stdout, "\t[-w|--width width]\n");
+    fprintf(status ? stderr : stdout, "\t[-t|--threads count]\n");
+    fprintf(status ? stderr : stdout, "\t[-b|--benchmark]\n");
+    fprintf(status ? stderr : stdout, "\t[-c|--count count]\n");
+    fprintf(status ? stderr : stdout, "\t[--x_min value] [--x_max value] [--y_min value] [--y_max value]\n");
+
+    fprintf(status ? stderr : stdout, "------- File options ------------\n");
+    fprintf(status ? stderr : stdout, "-o|--output filename        Output to file instead of mandelbrot.png\n");
+    fprintf(status ? stderr : stdout, "-w|--width width            Sets the width of the image (default 2,000)\n");
+    fprintf(status ? stderr : stdout, "--<x|y>_<min|max> value     Sets the boundaries of the complex space displayed (default [-2;.5]x[-1.25;1.25])\n");
+    fprintf(status ? stderr : stdout, "------- Running options ---------\n");
+    fprintf(status ? stderr : stdout, "-n|--n_max count            Sets the maximum iteration count for each pixel computation (default 1,000)\n");
+    fprintf(status ? stderr : stdout, "-t|--threads count          Sets the maximum number of threads used\n");
+    fprintf(status ? stderr : stdout, "------- Benchmark options -------\n");
+    fprintf(status ? stderr : stdout, "-b|--benchmark              Runs the benchmark instead of generating an image\n");
+    fprintf(status ? stderr : stdout, "-c|--count                  Sets the number of runs averaged for the benchmark (default 100)\n");
+    exit(status);
+}
+/// @brief Reads the parameters and sets the values used to run
+/// @param argc the number of arguments (same as in void main)
+/// @param argv the arguments (same as in void main
+/// @return whether to run the benchmark or the png generation
+bool readParameters(int argc, char** argv) {
+    enum {
+        OPT_HELP = 'h',
+        OPT_OUTPUT = 'o',
+        OPT_WIDTH = 'w',
+        OPT_THREADS = 't',
+        OPT_BENCHMARK = 'b',
+        OPT_BENCHMARK_COUNT = 'c',
+        OPT_ITER_MAX = 'n',
+        OPT_X_MIN = 1000, // outside the range of valid char codes
+        OPT_X_MAX = 1001,
+        OPT_Y_MIN = 1002,
+        OPT_Y_MAX = 1003,
+    };
+    static const struct option longopts[] = {
+        { "help",      no_argument,       NULL, OPT_HELP },
+        { "output",    required_argument, NULL, OPT_OUTPUT },
+        { "width",     required_argument, NULL, OPT_WIDTH },
+        { "threads",   required_argument, NULL, OPT_THREADS },
+        { "benchmark", no_argument,       NULL, OPT_BENCHMARK },
+        { "count",     required_argument, NULL, OPT_BENCHMARK_COUNT },
+        { "x_min",     required_argument, NULL, OPT_X_MIN },
+        { "x_max",     required_argument, NULL, OPT_X_MAX },
+        { "y_min",     required_argument, NULL, OPT_Y_MIN },
+        { "y_max",     required_argument, NULL, OPT_Y_MAX },
+        { "n_max",     required_argument, NULL, OPT_ITER_MAX },
+        { NULL,        0,                 NULL, 0 }
+    };
+    
+    int opt;
+    bool benchmark = false;
+
+    while ((opt = getopt_long(argc, argv, "ho:w:t:bc:n:", longopts, NULL)) != -1) {
         switch (opt) {
-            case 'o':
+            case OPT_OUTPUT:
                 output_file = optarg;
                 break;
-            case 't':
+            case OPT_WIDTH:
+                width = height = atoi(optarg);
+                break;
+            case OPT_THREADS:
                 nb_threads = atoi(optarg);
                 if (nb_threads > omp_get_max_threads()) nb_threads = omp_get_max_threads();
                 break;
-            case 'w':
-                width = atoi(optarg);
-                height = width;
+            case OPT_BENCHMARK:
+                benchmark = true;
                 break;
-            case 'b':
+            case OPT_BENCHMARK_COUNT:
                 nb_runs = atoi(optarg);
                 break;
-            case 'l':
+            case OPT_X_MIN:
                 x_min = atof(optarg);
                 break;
-            case 'r':
+            case OPT_X_MAX:
                 x_max = atof(optarg);
                 break;
-            case 'd':
+            case OPT_Y_MIN:
                 y_min = atof(optarg);
                 break;
-            case 'u':
+            case OPT_Y_MAX:
                 y_max = atof(optarg);
                 break;
-            case 'h':
-                fprintf(stderr, "Usage: %s [-o <output_image>] [-w <image_width>]\n\t[-t <nb_threads>] [-b <nb_runs>]\n\t[-l/r/u/d <left/right/up/down_coord>]\n\t", argv[0]);
-                exit(0);
+            case OPT_ITER_MAX:
+                Nmax = atoi(optarg);
+                break;
+            case OPT_HELP:
+                usage(argv[0], EXIT_SUCCESS);
             case '?':
-                fprintf(stderr, "Usage: %s [-o <output_image>] [-w <image_width>]\n\t[-t <nb_threads>] [-b <nb_runs>]\n\t[-l/r/u/d <left/right/up/down_coord>]\n\t", argv[0]);
-                exit(EXIT_FAILURE);
+                usage(argv[0], EXIT_FAILURE);
             default:
                 abort();
         }
     }
+
+    return benchmark;
 }
 int main(int argc, char** argv)
 {
     nb_threads = omp_get_max_threads();
-    readParameters(argc, argv);
     
-    if (nb_runs == 1) make_png();
-    else make_benchmark();
+    if (readParameters(argc, argv)) make_benchmark();
+    else make_png();
 
     return EXIT_SUCCESS;
 }
